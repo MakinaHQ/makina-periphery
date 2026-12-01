@@ -4,8 +4,7 @@ pragma solidity 0.8.28;
 import {DeployPeriphery} from "./base/DeployPeriphery.s.sol";
 
 /// @notice Deploys the Makina hub periphery shared contracts, bound to the hub core and AccessManager named in the
-///         input file. Their registry and AccessManager setup run separately, see `SetupHubPeripheryRegistry` and
-///         `SetupHubPeripheryAM`.
+///         input file. Their registry and AccessManager setup run separately, see `SetupHubPeriphery`.
 ///
 /// Env vars (unless `setFilenames` was called):
 ///   HUB_PERIPHERY_INPUT_FILENAME  - hub periphery input file holding the deployment parameters

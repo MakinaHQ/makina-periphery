@@ -29,25 +29,23 @@ Note: This script performs deterministic deployment based on the deployer wallet
 
 ### Setup
 
-The deployed contracts are governed by the `AccessManager` named in the input file, so wiring them is restricted. The setup scripts below either broadcast the calls from an account holding the required role, or run in view mode for the role holder to submit them.
+The deployed contracts are governed by the `AccessManager` named in the input file, so wiring them is restricted to its `ADMIN_ROLE`. The setup script below either broadcasts the calls from an account holding that role, such as a deployer that kept its infra setup access (makina-core's `KEEP_INFRA_SETUP_ACCESS`), or runs in view mode for the role holder to submit them.
 
 #### View mode
 
-Set `VIEW_MODE=true` to log each call's target and calldata, alongside its `AccessManager.schedule` wrapper for roles with an execution delay, instead of broadcasting. No `<wallet-options>` are needed. The setting applies to the setup scripts and to the strategy instance scripts below. Leave the variable unset (or `false`) to broadcast.
+Set `VIEW_MODE=true` to log each call's target and calldata, alongside its `AccessManager.schedule` wrapper for roles with an execution delay, instead of broadcasting. No `<wallet-options>` are needed. The setting applies to the setup script and to the strategy instance scripts below. Leave the variable unset (or `false`) to broadcast.
 
-3. Run the following command to set the `AccessManager` function roles of the deployed contracts. Every call requires the `ADMIN_ROLE`.
+3. Copy `script/deploy/inputs/implem-ids/TEMPLATE.json` to `script/deploy/inputs/implem-ids/{HUB_PERIPHERY_INPUT_FILENAME}` and fill in the implementation ids of the machine periphery components.
 
-```shell
-VIEW_MODE=true forge script script/deploy/SetupHubPeripheryAM.s.sol --rpc-url <network-alias> -vvvv
-```
-
-4. Copy `script/deploy/inputs/implem-ids/TEMPLATE.json` to `script/deploy/inputs/implem-ids/{HUB_PERIPHERY_INPUT_FILENAME}` and fill in the implementation ids of the machine periphery components.
-
-5. Run the following command to wire the `HubPeripheryRegistry`: the periphery factory, the security module beacon and the component beacons under their implementation ids. Every call requires the `INFRA_UPGRADE_ROLE` once step 3 has run, the `ADMIN_ROLE` otherwise.
+4. Run the following command to log the calldata wiring the deployed contracts: the `HubPeripheryRegistry` setters (the periphery factory, the security module beacon and the component beacons under their implementation ids), then the `AccessManager` function roles. Every call requires the `ADMIN_ROLE`, for the role holder to submit in this order.
 
 ```shell
-VIEW_MODE=true forge script script/deploy/SetupHubPeripheryRegistry.s.sol --rpc-url <network-alias> -vvvv
+VIEW_MODE=true forge script script/deploy/SetupHubPeriphery.s.sol --rpc-url <network-alias> -vvvv
 ```
+
+#### Staging: skip the AccessManager setup
+
+Set `SKIP_AM_SETUP=true` to leave out the `AccessManager` function roles. Every function stays restricted to the `ADMIN_ROLE`, which the deployer holds on a staging core, to run the strategy instance scripts below directly. Leave unset (or `false`) for production.
 
 ### Strategy instances
 

@@ -15,7 +15,7 @@
     }
   },
   "lib/makina-core": {
-    "rev": "9a44b295cf14c0a25f65eb006f44bdd0c97408be"
+    "rev": "17754af1838e6ca9297fedf49aa88add11149df1"
   },
   "lib/morpho-blue": {
     "rev": "8ae3d8410e049270a51c0a33d59db224d658712e"

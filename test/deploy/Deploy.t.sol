@@ -665,7 +665,7 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
 
         vm.startBroadcast();
 
-        (core,) = deployForeignSpokeCore(readSharedCore(mainRegistry, noBridges), BASE_CHAIN_ID, noBridges);
+        core = deployForeignSpokeCore(readSharedCore(mainRegistry, noBridges), BASE_CHAIN_ID);
         core.spokeCoreRegistry.setCoreFactory(address(core.spokeCoreFactory));
         if (wireCaliberMailboxBeacon) {
             core.spokeCoreRegistry.setCaliberMailboxBeacon(address(core.caliberMailboxBeacon));

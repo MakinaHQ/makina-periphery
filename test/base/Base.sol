@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: BUSL-1.1
 pragma solidity 0.8.28;
 
-import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessManager.sol";
+import {
+    AccessManagerUpgradeable
+} from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagerUpgradeable.sol";
 import {TransparentUpgradeableProxy} from "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 
@@ -175,20 +177,9 @@ abstract contract Base is ProxyUtils, JsonParser, SaltDomains, CoreBase {
     /// ACCESS MANAGER SETUP
     ///
 
-    /// @dev A `setTargetFunctionRole` assignment, `targetName` labelling it in logs.
-    struct AMFunctionRole {
-        string targetName;
-        address target;
-        bytes4[] selectors;
-        uint64 roleId;
-    }
-
     function setupHubPeripheryAMFunctionRoles(address accessManager, HubPeriphery memory deployment) internal {
-        AMFunctionRole[] memory functionRoles = hubPeripheryAMFunctionRoles(deployment);
-        for (uint256 i; i < functionRoles.length; ++i) {
-            IAccessManager(accessManager)
-                .setTargetFunctionRole(functionRoles[i].target, functionRoles[i].selectors, functionRoles[i].roleId);
-        }
+        AccessManagerUpgradeable(accessManager)
+            .multicall(_setTargetFunctionRoleCalls(hubPeripheryAMFunctionRoles(deployment)));
     }
 
     /// @dev The AccessManager function roles of a hub periphery, in setup order. Single source for the setup above

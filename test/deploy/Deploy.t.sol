@@ -7,6 +7,7 @@ import {IAccessManager} from "@openzeppelin/contracts/access/manager/IAccessMana
 import {
     AccessManagerUpgradeable
 } from "@openzeppelin/contracts-upgradeable/access/manager/AccessManagerUpgradeable.sol";
+import {ProxyAdmin} from "@openzeppelin/contracts/proxy/transparent/ProxyAdmin.sol";
 import {UpgradeableBeacon} from "@openzeppelin/contracts/proxy/beacon/UpgradeableBeacon.sol";
 
 import {Constants as CoreConstants} from "@makina-core-test/utils/Constants.sol";
@@ -19,6 +20,8 @@ import {DirectDepositor} from "src/depositors/DirectDepositor.sol";
 import {FlashloanAggregator} from "src/flashloans/FlashloanAggregator.sol";
 import {IHubPeripheryFactory} from "src/interfaces/IHubPeripheryFactory.sol";
 import {IHubPeripheryRegistry} from "src/interfaces/IHubPeripheryRegistry.sol";
+import {IMachineShareOracleFactory} from "src/interfaces/IMachineShareOracleFactory.sol";
+import {IMetaMorphoOracleFactory} from "src/interfaces/IMetaMorphoOracleFactory.sol";
 import {ICoreRegistry} from "@makina-core/interfaces/ICoreRegistry.sol";
 import {SecurityModule} from "src/security-module/SecurityModule.sol";
 import {WatermarkFeeManager} from "src/fee-managers/WatermarkFeeManager.sol";
@@ -30,20 +33,9 @@ import {DeployHubPeriphery} from "script/deploy/DeployHubPeriphery.s.sol";
 import {DeploySecurityModule} from "script/deploy/DeploySecurityModule.s.sol";
 import {DeploySpokePeriphery} from "script/deploy/DeploySpokePeriphery.s.sol";
 import {DeployWatermarkFeeManager} from "script/deploy/DeployWatermarkFeeManager.s.sol";
-import {SetupHubPeripheryAM} from "script/deploy/SetupHubPeripheryAM.s.sol";
-import {SetupHubPeripheryRegistry} from "script/deploy/SetupHubPeripheryRegistry.s.sol";
+import {SetupHubPeriphery} from "script/deploy/SetupHubPeriphery.s.sol";
 
 import {Base} from "../base/Base.sol";
-
-/// @dev Exposes the Base spoke periphery composer externally, so that its reverts can be asserted.
-contract BaseHarness is Base {
-    function spokePeriphery(address spokeCoreRegistry, FlashloanProviders memory flProviders)
-        external
-        returns (FlashloanAggregator)
-    {
-        return deploySpokePeriphery(spokeCoreRegistry, flProviders);
-    }
-}
 
 /// @dev Deployments made by the test itself (the foreign spoke core) go through CreateX from the broadcaster, like the
 ///      scripts do, so that their addresses match the fixtures.
@@ -53,8 +45,7 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
 
     // Scripts to test
     DeployHubPeriphery public deployHubPeriphery;
-    SetupHubPeripheryRegistry public setupHubPeripheryRegistry;
-    SetupHubPeripheryAM public setupHubPeripheryAM;
+    SetupHubPeriphery public setupHubPeriphery;
     DeploySecurityModule public deploySecurityModule;
     DeployDirectDepositor public deployDirectDepositor;
     DeployAsyncRedeemer public deployAsyncRedeemer;
@@ -79,24 +70,22 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
         assertEq(deployHubPeriphery.outputPath(), string.concat(basePath, "outputs/hub-peripheries/", hubFilename));
         assertTrue(vm.parseJsonAddress(deployHubPeriphery.inputJson(), ".hubCoreRegistry") != address(0));
 
-        // The setup scripts read the deployed addresses from the hub periphery output file
+        // The setup script reads VIEW_MODE and SKIP_AM_SETUP, and the deployed addresses from the hub periphery output
+        // file
         vm.setEnv("VIEW_MODE", "true");
-        setupHubPeripheryRegistry = new SetupHubPeripheryRegistry();
-        setupHubPeripheryRegistry.loadParamsFromEnv();
+        vm.setEnv("SKIP_AM_SETUP", "true");
+        setupHubPeriphery = new SetupHubPeriphery();
+        setupHubPeriphery.loadParamsFromEnv();
 
-        assertTrue(setupHubPeripheryRegistry.viewMode());
-        assertEq(vm.parseJsonAddress(setupHubPeripheryRegistry.outputJson(), ".HubPeripheryFactory"), peripheryFactory);
+        assertTrue(setupHubPeriphery.viewMode());
+        assertTrue(setupHubPeriphery.skipAMSetup());
+        assertTrue(vm.parseJsonAddress(setupHubPeriphery.inputJson(), ".accessManager") != address(0));
+        assertEq(vm.parseJsonAddress(setupHubPeriphery.outputJson(), ".HubPeripheryFactory"), peripheryFactory);
         assertEq(
-            vm.parseJsonUint(setupHubPeripheryRegistry.implemIdsJson(), ".directDepositorImplemId"),
+            vm.parseJsonUint(setupHubPeriphery.implemIdsJson(), ".directDepositorImplemId"),
             _implemId(".directDepositorImplemId")
         );
-
-        setupHubPeripheryAM = new SetupHubPeripheryAM();
-        setupHubPeripheryAM.loadParamsFromEnv();
-
-        assertTrue(setupHubPeripheryAM.viewMode());
-        assertEq(vm.parseJsonAddress(setupHubPeripheryAM.outputJson(), ".HubPeripheryFactory"), peripheryFactory);
-        assertTrue(vm.parseJsonAddress(setupHubPeripheryAM.inputJson(), ".accessManager") != address(0));
+        vm.setEnv("SKIP_AM_SETUP", "false");
 
         // The instance scripts read the factory from the hub periphery output file, and their implementation id from
         // the implementation ids input file
@@ -167,9 +156,7 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
     function testScript_DeployHubPeriphery() public {
         _forkHubChain();
 
-        // Periphery deployment, then registry setup
         HubPeriphery memory hubPeripheryDeployment = _deployHubPeriphery();
-        _setupHubPeripheryRegistry();
 
         // Check that FlashloanAggregator is correctly set up
         FlashloanProviders memory flProviders =
@@ -183,27 +170,6 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
             flProviders.aaveV3AddressProvider
         );
         assertEq(address(hubPeripheryDeployment.flashloanAggregator.dai()), flProviders.dai);
-
-        // Check that HubPeripheryRegistry is correctly set up
-        IHubPeripheryRegistry hubPeripheryRegistry = hubPeripheryDeployment.hubPeripheryRegistry;
-        assertEq(address(hubPeripheryDeployment.hubPeripheryFactory), hubPeripheryRegistry.peripheryFactory());
-        assertEq(address(hubPeripheryDeployment.securityModuleBeacon), hubPeripheryRegistry.securityModuleBeacon());
-        assertEq(
-            address(hubPeripheryDeployment.directDepositorBeacon),
-            hubPeripheryRegistry.depositorBeacon(_implemId(".directDepositorImplemId"))
-        );
-        assertEq(
-            address(hubPeripheryDeployment.asyncRedeemerBeacon),
-            hubPeripheryRegistry.redeemerBeacon(_implemId(".asyncRedeemerImplemId"))
-        );
-        assertEq(
-            address(hubPeripheryDeployment.asyncRedeemerFeeBeacon),
-            hubPeripheryRegistry.redeemerBeacon(_implemId(".asyncRedeemerFeeImplemId"))
-        );
-        assertEq(
-            address(hubPeripheryDeployment.watermarkFeeManagerBeacon),
-            hubPeripheryRegistry.feeManagerBeacon(_implemId(".watermarkFeeManagerImplemId"))
-        );
 
         // Check that the deployment matches the committed record
         string memory outputJson = _record("hub-peripheries", _hubTestFilename());
@@ -231,74 +197,64 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
         deployHubPeriphery.run();
     }
 
-    function testScript_SetupHubPeripheryAM() public {
+    function testScript_SetupHubPeriphery() public {
         _forkHubChain();
 
         HubPeriphery memory hubPeripheryDeployment = _deployHubPeriphery();
 
-        setupHubPeripheryAM = new SetupHubPeripheryAM();
-        setupHubPeripheryAM.setFilenames(_hubTestFilename(), _hubTestFilename());
-        setupHubPeripheryAM.run();
+        // Setup, broadcast from the broadcaster holding ADMIN_ROLE
+        setupHubPeriphery = new SetupHubPeriphery();
+        setupHubPeriphery.setFilenames(_hubTestFilename(), _hubTestFilename());
+        setupHubPeriphery.run();
 
-        IAccessManager accessManager =
-            IAccessManager(vm.parseJsonAddress(setupHubPeripheryAM.inputJson(), ".accessManager"));
+        // Check that HubPeripheryRegistry is correctly set up
+        _assertHubPeripheryRegistrySetup(hubPeripheryDeployment);
 
-        // Check that every listed function role is set
-        AMFunctionRole[] memory functionRoles = hubPeripheryAMFunctionRoles(hubPeripheryDeployment);
-        assertEq(setupHubPeripheryAM.callsLength(), functionRoles.length);
-        for (uint256 i; i < functionRoles.length; ++i) {
-            for (uint256 j; j < functionRoles[i].selectors.length; ++j) {
-                assertEq(
-                    accessManager.getTargetFunctionRole(functionRoles[i].target, functionRoles[i].selectors[j]),
-                    functionRoles[i].roleId
-                );
-            }
-        }
-
-        // Spot checks of the roles the list is expected to hold
-        assertEq(
-            accessManager.getTargetFunctionRole(
-                address(hubPeripheryDeployment.hubPeripheryRegistry), IHubPeripheryRegistry.setDepositorBeacon.selector
-            ),
-            Roles.INFRA_UPGRADE_ROLE
-        );
-        assertEq(
-            accessManager.getTargetFunctionRole(
-                address(hubPeripheryDeployment.hubPeripheryFactory), IHubPeripheryFactory.createDepositor.selector
-            ),
-            Roles.STRATEGY_DEPLOYMENT_ROLE
-        );
-        assertEq(
-            accessManager.getTargetFunctionRole(
-                address(hubPeripheryDeployment.directDepositorBeacon), UpgradeableBeacon.upgradeTo.selector
-            ),
-            Roles.INFRA_UPGRADE_ROLE
-        );
+        // Check that the AccessManager function roles are set up
+        _assertHubPeripheryAMFunctionRoles(_hubAccessManager(), hubPeripheryDeployment, true);
+        assertEq(setupHubPeriphery.callsLength(), 7);
     }
 
-    function testScript_SetupHubPeripheryAM_ViewMode() public {
+    function testScript_SetupHubPeriphery_SkipAMSetup() public {
         _forkHubChain();
 
         HubPeriphery memory hubPeripheryDeployment = _deployHubPeriphery();
 
-        // View mode: the calls are logged, the AccessManager is never called and no role is set
-        setupHubPeripheryAM = new SetupHubPeripheryAM();
-        setupHubPeripheryAM.setFilenames(_hubTestFilename(), _hubTestFilename());
-        setupHubPeripheryAM.setViewMode(true);
+        setupHubPeriphery = new SetupHubPeriphery();
+        setupHubPeriphery.setFilenames(_hubTestFilename(), _hubTestFilename());
+        setupHubPeriphery.setSkipAMSetup(true);
+        setupHubPeriphery.run();
 
-        address accessManager = vm.parseJsonAddress(setupHubPeripheryAM.inputJson(), ".accessManager");
-        vm.expectCall(accessManager, abi.encodeWithSelector(IAccessManager.setTargetFunctionRole.selector), 0);
-        setupHubPeripheryAM.run();
+        // Check that HubPeripheryRegistry is correctly set up
+        _assertHubPeripheryRegistrySetup(hubPeripheryDeployment);
 
-        assertEq(setupHubPeripheryAM.callsLength(), hubPeripheryAMFunctionRoles(hubPeripheryDeployment).length);
-        assertEq(
-            IAccessManager(accessManager)
-                .getTargetFunctionRole(
-                    address(hubPeripheryDeployment.hubPeripheryRegistry),
-                    IHubPeripheryRegistry.setPeripheryFactory.selector
-                ),
+        // Check that no function role is set, so every function is restricted to ADMIN_ROLE
+        _assertHubPeripheryAMFunctionRoles(_hubAccessManager(), hubPeripheryDeployment, false);
+        assertEq(setupHubPeriphery.callsLength(), 6);
+    }
+
+    function testScript_SetupHubPeriphery_ViewMode() public {
+        _forkHubChain();
+
+        HubPeriphery memory hubPeripheryDeployment = _deployHubPeriphery();
+        AccessManagerUpgradeable accessManager = _hubAccessManager();
+
+        // View mode: the calls are logged, the registry and the AccessManager are never called
+        setupHubPeriphery = new SetupHubPeriphery();
+        setupHubPeriphery.setFilenames(_hubTestFilename(), _hubTestFilename());
+        setupHubPeriphery.setViewMode(true);
+
+        vm.expectCall(
+            address(hubPeripheryDeployment.hubPeripheryRegistry),
+            abi.encodeWithSelector(IHubPeripheryRegistry.setPeripheryFactory.selector),
             0
         );
+        vm.expectCall(address(accessManager), abi.encodeWithSelector(IAccessManager.setTargetFunctionRole.selector), 0);
+        setupHubPeriphery.run();
+
+        assertEq(hubPeripheryDeployment.hubPeripheryRegistry.peripheryFactory(), address(0));
+        _assertHubPeripheryAMFunctionRoles(accessManager, hubPeripheryDeployment, false);
+        assertEq(setupHubPeriphery.callsLength(), 21);
     }
 
     function testScript_DeploySpokePeriphery() public {
@@ -377,17 +333,17 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
         );
     }
 
+    /// forge-config: default.allow_internal_expect_revert = true
     function test_DeploySpokePeriphery_RevertWhen_CaliberMailboxBeaconNotSet() public {
         _forkHubChain();
 
         // The spoke core is not wired yet, so its hub chain id cannot be read
         SpokeCore memory foreignCore = _deployForeignSpokeCore(false);
 
-        BaseHarness harness = new BaseHarness();
         FlashloanProviders memory flProviders;
 
         vm.expectRevert(bytes("Base: spoke CaliberMailboxBeacon not set"));
-        harness.spokePeriphery(address(foreignCore.spokeCoreRegistry), flProviders);
+        Base.deploySpokePeriphery(address(foreignCore.spokeCoreRegistry), flProviders);
     }
 
     function testScript_DeploySecurityModule() public {
@@ -608,14 +564,11 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
 
     /// @dev Forks the hub chain and grants ADMIN_ROLE on the live AccessManager, which the test hub periphery is bound
     ///      to, to the address the scripts broadcast from. The setup and instance scripts call restricted functions,
-    ///      all defaulting to ADMIN_ROLE until `SetupHubPeripheryAM` has run.
+    ///      all defaulting to ADMIN_ROLE until `SetupHubPeriphery` sets the function roles.
     function _forkHubChain() internal {
         vm.createSelectFork({urlOrAlias: getChain(ETHEREUM_CHAIN_ID).chainAlias});
 
-        string memory inputJson =
-            vm.readFile(string.concat(vm.projectRoot(), "/script/deploy/inputs/hub-peripheries/", _hubTestFilename()));
-        AccessManagerUpgradeable accessManager =
-            AccessManagerUpgradeable(vm.parseJsonAddress(inputJson, ".accessManager"));
+        AccessManagerUpgradeable accessManager = _hubAccessManager();
         uint64 adminRole = accessManager.ADMIN_ROLE();
 
         (,, address broadcaster) = vm.readCallers();
@@ -665,7 +618,7 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
 
         vm.startBroadcast();
 
-        (core,) = deployForeignSpokeCore(readSharedCore(mainRegistry, noBridges), BASE_CHAIN_ID, noBridges);
+        core = deployForeignSpokeCore(readSharedCore(mainRegistry, noBridges), BASE_CHAIN_ID);
         core.spokeCoreRegistry.setCoreFactory(address(core.spokeCoreFactory));
         if (wireCaliberMailboxBeacon) {
             core.spokeCoreRegistry.setCaliberMailboxBeacon(address(core.caliberMailboxBeacon));
@@ -696,17 +649,108 @@ contract Deploy_Scripts_Test is Base, Test, CoreConstants, CreateXUtils {
         return deployHubPeriphery.deployment();
     }
 
-    function _setupHubPeripheryRegistry() internal {
-        setupHubPeripheryRegistry = new SetupHubPeripheryRegistry();
-        setupHubPeripheryRegistry.setFilenames(_hubTestFilename(), _hubTestFilename());
-        setupHubPeripheryRegistry.setImplemIdsFilename(_hubTestFilename());
-        setupHubPeripheryRegistry.run();
-    }
-
-    /// @dev The instance scripts need the component beacons registered.
+    /// @dev Staging setup: the instance scripts need the component beacons registered, and the factory functions left
+    ///      restricted to ADMIN_ROLE, which the broadcaster holds, see `_forkHubChain`.
     function _deployAndSetupHubPeriphery() internal returns (HubPeriphery memory hubPeripheryDeployment) {
         hubPeripheryDeployment = _deployHubPeriphery();
-        _setupHubPeripheryRegistry();
+
+        setupHubPeriphery = new SetupHubPeriphery();
+        setupHubPeriphery.setFilenames(_hubTestFilename(), _hubTestFilename());
+        setupHubPeriphery.setSkipAMSetup(true);
+        setupHubPeriphery.run();
+    }
+
+    /// @dev The live AccessManager the test hub periphery is bound to.
+    function _hubAccessManager() internal returns (AccessManagerUpgradeable) {
+        string memory inputJson =
+            vm.readFile(string.concat(vm.projectRoot(), "/script/deploy/inputs/hub-peripheries/", _hubTestFilename()));
+        return AccessManagerUpgradeable(vm.parseJsonAddress(inputJson, ".accessManager"));
+    }
+
+    /// @dev The registry holds the periphery factory, the security module beacon and the component beacons under the
+    ///      implementation ids of the hub test implementation ids file.
+    function _assertHubPeripheryRegistrySetup(HubPeriphery memory deployment) internal {
+        IHubPeripheryRegistry registry = deployment.hubPeripheryRegistry;
+        assertEq(registry.peripheryFactory(), address(deployment.hubPeripheryFactory));
+        assertEq(registry.securityModuleBeacon(), address(deployment.securityModuleBeacon));
+        assertEq(
+            registry.depositorBeacon(_implemId(".directDepositorImplemId")), address(deployment.directDepositorBeacon)
+        );
+        assertEq(registry.redeemerBeacon(_implemId(".asyncRedeemerImplemId")), address(deployment.asyncRedeemerBeacon));
+        assertEq(
+            registry.redeemerBeacon(_implemId(".asyncRedeemerFeeImplemId")), address(deployment.asyncRedeemerFeeBeacon)
+        );
+        assertEq(
+            registry.feeManagerBeacon(_implemId(".watermarkFeeManagerImplemId")),
+            address(deployment.watermarkFeeManagerBeacon)
+        );
+    }
+
+    /// @dev Function roles of a hub periphery: every listed one, plus spot checks independent of the list. Without
+    ///      AccessManager setup, every function is restricted to ADMIN_ROLE.
+    function _assertHubPeripheryAMFunctionRoles(
+        AccessManagerUpgradeable accessManager,
+        HubPeriphery memory deployment,
+        bool amSetup
+    ) internal view {
+        uint64 adminRole = accessManager.ADMIN_ROLE();
+
+        AMFunctionRole[] memory functionRoles = hubPeripheryAMFunctionRoles(deployment);
+        for (uint256 i; i < functionRoles.length; ++i) {
+            for (uint256 j; j < functionRoles[i].selectors.length; ++j) {
+                assertEq(
+                    accessManager.getTargetFunctionRole(functionRoles[i].target, functionRoles[i].selectors[j]),
+                    amSetup ? functionRoles[i].roleId : adminRole
+                );
+            }
+        }
+
+        uint64 upgradeRole = amSetup ? Roles.INFRA_UPGRADE_ROLE : adminRole;
+        uint64 configRole = amSetup ? Roles.INFRA_CONFIG_ROLE : adminRole;
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                getProxyAdmin(address(deployment.hubPeripheryRegistry)), ProxyAdmin.upgradeAndCall.selector
+            ),
+            upgradeRole
+        );
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                address(deployment.directDepositorBeacon), UpgradeableBeacon.upgradeTo.selector
+            ),
+            upgradeRole
+        );
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                address(deployment.hubPeripheryRegistry), IHubPeripheryRegistry.setDepositorBeacon.selector
+            ),
+            upgradeRole
+        );
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                address(deployment.hubPeripheryFactory), IHubPeripheryFactory.createDepositor.selector
+            ),
+            amSetup ? Roles.STRATEGY_DEPLOYMENT_ROLE : adminRole
+        );
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                address(deployment.metaMorphoOracleFactory), IMetaMorphoOracleFactory.createMetaMorphoOracle.selector
+            ),
+            configRole
+        );
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                address(deployment.machineShareOracleFactory),
+                IMachineShareOracleFactory.setMachineShareOracleBeacon.selector
+            ),
+            upgradeRole
+        );
+        assertEq(
+            accessManager.getTargetFunctionRole(
+                address(deployment.machineShareOracleFactory),
+                IMachineShareOracleFactory.createMachineShareOracle.selector
+            ),
+            configRole
+        );
     }
 
     /// @dev A committed test record under `outputs/`. Test deployments are deterministic, so they match the records
